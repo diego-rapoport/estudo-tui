@@ -130,6 +130,126 @@ fn erro_cadernos(texto: &str, assuntos: &[&str]) -> Option<String> {
     })
 }
 
+/// Um provedor de IA configurado para o painel do professor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProvedorIa {
+    pub nome: String,
+    pub comando: String,
+    pub padrao: bool,
+}
+
+/// Provedores de IA prontos para uso (quando `[ias]` não foi definido no config, ou como
+/// apelidos conhecidos para `ia` / `--ia`).
+pub const PROVEDORES_PADRAO: [(&str, &str); 5] = [
+    ("claude", "claude"),
+    ("gemini", "gemini"),
+    ("codex", "codex"),
+    ("opencode", "opencode"),
+    ("antigravity", "agy"),
+];
+
+fn preset_ia(nome: &str) -> Option<&'static str> {
+    PROVEDORES_PADRAO.iter().find_map(|&(n, cmd)| (n == nome).then_some(cmd))
+}
+
+/// Todos os pares `(chave, valor)` dentro da `tabela`, na ordem do arquivo (sem repetir chaves).
+fn tabela(texto: &str, nome: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (t, k, bruto) in pares(texto) {
+        if t != nome || out.iter().any(|(existente, _)| existente == k) {
+            continue;
+        }
+        if let Some(v) = valor_toml(bruto) {
+            out.push((k.to_string(), v));
+        }
+    }
+    out
+}
+
+/// Lista de provedores de IA disponíveis: `[ias]` do config (na ordem do arquivo), ou os
+/// provedores padrão se `[ias]` não estiver definida. Marca o padrão (`ia = ...`).
+fn provedores_ia_de(texto: &str) -> Vec<ProvedorIa> {
+    let custom: Vec<(String, String)> =
+        tabela(texto, "ias").into_iter().filter(|(_, v)| !v.trim().is_empty()).collect();
+    let base: Vec<(String, String)> = if custom.is_empty() {
+        PROVEDORES_PADRAO.iter().map(|&(n, c)| (n.to_string(), c.to_string())).collect()
+    } else {
+        custom
+    };
+
+    let ia_cfg = valor_da_chave(texto, "ia");
+    let padrao_raw: Option<String> = match ia_cfg.as_deref().map(str::trim) {
+        Some("") => None,
+        Some(v) => Some(v.to_string()),
+        None => {
+            if base.iter().any(|(n, _)| n == "claude") {
+                Some("claude".into())
+            } else {
+                base.first().map(|(n, _)| n.clone())
+            }
+        }
+    };
+
+    let mut lista: Vec<ProvedorIa> = base
+        .into_iter()
+        .map(|(nome, comando)| ProvedorIa { nome, comando: comando.trim().to_string(), padrao: false })
+        .collect();
+
+    if let Some(ref alvo) = padrao_raw {
+        if let Some(p) = lista.iter_mut().find(|p| p.nome == *alvo) {
+            p.padrao = true;
+        } else if let Some(p) = lista.iter_mut().find(|p| p.comando == *alvo) {
+            p.padrao = true;
+        } else {
+            let comando = preset_ia(alvo).unwrap_or(alvo).to_string();
+            lista.insert(0, ProvedorIa { nome: alvo.clone(), comando, padrao: true });
+        }
+    }
+    lista
+}
+
+/// Resolve um provedor de IA pelo nome (em `[ias]` ou nos padrões conhecidos) ou comando direto.
+/// `pedido == None` usa o padrão do config (`ia = ""` devolve `None`, desligado).
+fn resolver_ia_de(texto: &str, pedido: Option<&str>) -> Option<ProvedorIa> {
+    let lista = provedores_ia_de(texto);
+    let escolhido = match pedido {
+        Some(p) => {
+            let p = p.trim();
+            if p.is_empty() {
+                return None;
+            }
+            p.to_string()
+        }
+        None => {
+            if let Some(p) = lista.iter().find(|p| p.padrao) {
+                return Some(p.clone());
+            }
+            return None;
+        }
+    };
+
+    if let Some(p) = lista.into_iter().find(|p| p.nome == escolhido) {
+        return Some(p);
+    }
+    if let Some(cmd) = preset_ia(&escolhido) {
+        return Some(ProvedorIa { nome: escolhido, comando: cmd.to_string(), padrao: false });
+    }
+    Some(ProvedorIa { nome: escolhido.clone(), comando: escolhido, padrao: false })
+}
+
+/// Provedores de IA configurados em `config.toml` (ou os padrões, se `[ias]` não existir).
+pub fn provedores_ia() -> Vec<ProvedorIa> {
+    let texto = fs::read_to_string(arquivo_config()).unwrap_or_default();
+    provedores_ia_de(&texto)
+}
+
+/// Resolve qual provedor de IA abrir. `pedido = Some(x)` aceita nome de `[ias]`, apelido
+/// conhecido (`antigravity` → `agy`, `opencode`...) ou comando direto; `""` desliga (`None`).
+pub fn resolver_ia(pedido: Option<&str>) -> Option<ProvedorIa> {
+    let texto = fs::read_to_string(arquivo_config()).unwrap_or_default();
+    resolver_ia_de(&texto, pedido)
+}
+
 /// Valor de `chave = ...` no topo do config.
 fn valor_da_chave(texto: &str, chave: &str) -> Option<String> {
     valor_em(texto, "", chave)
@@ -252,13 +372,21 @@ fn com_pasta(atual: &str, valor: &str) -> String {
 const CABECALHO: &str = "# Pasta dos estudos: a skill professor escreve aqui e a TUI `estudando` lê daqui.\n";
 const OPCOES_SESSAO: &str = "
 # Sessão (`estudando --sessao`): comandos dos painéis ao lado da TUI. \"\" desliga o painel.
-# ia = \"claude\"         # o professor: claude, gemini, codex...
+# ia = \"claude\"         # professor padrão: nome em [ias] ou comando direto (\"\" desliga)
 # caderno = \"python3\"   # rascunho e contas: python3, node, qalc, \"editor rascunho.md\"...
 
 # Tamanhos da sessão, em %: largura da TUI e proporção professor/caderno à direita.
 # largura_tui = 55
 # altura_ia = 60
 # altura_caderno = 40
+
+# Provedores de IA disponíveis (na TUI, aperte I para escolher/trocar; na CLI, --ia <nome>):
+# [ias]
+# claude = \"claude\"
+# gemini = \"gemini\"
+# codex = \"codex\"
+# opencode = \"opencode\"
+# antigravity = \"agy\"
 
 # Caderno de cada assunto (nome da pasta), no lugar do `caderno` acima. `editor` é o seu
 # $VISUAL/$EDITOR (nvim se não houver). Se o assunto tem a pasta codigo/, o caderno abre nela.
@@ -269,7 +397,9 @@ const OPCOES_SESSAO: &str = "
 
 #[cfg(test)]
 mod testes {
-    use super::{com_pasta, erro_cadernos, string_toml, valor_da_chave, valor_em, valor_toml};
+    use super::{
+        com_pasta, erro_cadernos, provedores_ia_de, resolver_ia_de, string_toml, valor_da_chave, valor_em, valor_toml,
+    };
 
     #[test]
     fn valor_toml_respeita_aspas_e_comentarios() {
@@ -331,5 +461,65 @@ mod testes {
         assert!(erro.ends_with("calculo, programacao-c"), "{erro}");
         let sem_palavra = erro_cadernos("[cadernos]\ncalc = \"node\"\n", &assuntos).unwrap();
         assert!(sem_palavra.contains("(seria calculo?)"), "{sem_palavra}");
+    }
+
+    #[test]
+    fn provedores_ia_padrao_e_apelidos() {
+        let lista = provedores_ia_de("");
+        let nomes: Vec<&str> = lista.iter().map(|p| p.nome.as_str()).collect();
+        assert_eq!(nomes, ["claude", "gemini", "codex", "opencode", "antigravity"]);
+        assert!(lista[0].padrao);
+        assert_eq!(lista[4].comando, "agy");
+
+        let agy = resolver_ia_de("", Some("antigravity")).unwrap();
+        assert_eq!(agy.nome, "antigravity");
+        assert_eq!(agy.comando, "agy");
+
+        let padrao_agy = resolver_ia_de("ia = \"antigravity\"\n", None).unwrap();
+        assert_eq!(padrao_agy.nome, "antigravity");
+        assert_eq!(padrao_agy.comando, "agy");
+        assert!(padrao_agy.padrao);
+
+        assert_eq!(resolver_ia_de("ia = \"\"\n", None), None);
+        assert_eq!(resolver_ia_de("", Some("")), None);
+    }
+
+    #[test]
+    fn provedores_ia_multiplos_em_tabela() {
+        let cfg = "\
+ia = \"opencode\"
+
+[ias]
+claude = \"claude\"
+opencode = \"opencode\"
+antigravity = \"agy --mode auto\"
+local = \"ollama run qwen\"
+";
+        let lista = provedores_ia_de(cfg);
+        assert_eq!(lista.len(), 4);
+        assert_eq!(lista[1].nome, "opencode");
+        assert!(lista[1].padrao);
+        assert_eq!(lista[2].comando, "agy --mode auto");
+
+        assert_eq!(resolver_ia_de(cfg, None).unwrap().comando, "opencode");
+        assert_eq!(resolver_ia_de(cfg, Some("antigravity")).unwrap().comando, "agy --mode auto");
+        assert_eq!(resolver_ia_de(cfg, Some("local")).unwrap().comando, "ollama run qwen");
+        // Comando direto que não está em [ias] continua funcionando.
+        assert_eq!(resolver_ia_de(cfg, Some("aider --dark")).unwrap().comando, "aider --dark");
+        // Apelido conhecido que foi omitido de [ias] ainda resolve na CLI.
+        assert_eq!(resolver_ia_de(cfg, Some("gemini")).unwrap().comando, "gemini");
+
+        // Sem `ia = ...` e sem `claude` em [ias], o primeiro da tabela vira padrão.
+        let sem_topo = "[ias]\nopencode = \"opencode\"\nantigravity = \"agy\"\n";
+        let padrao = resolver_ia_de(sem_topo, None).unwrap();
+        assert_eq!(padrao.nome, "opencode");
+        assert!(padrao.padrao);
+
+        // `ia` com comando fora de [ias] aparece no topo como padrão.
+        let fora = "ia = \"aider\"\n[ias]\nopencode = \"opencode\"\n";
+        let lista_fora = provedores_ia_de(fora);
+        assert_eq!(lista_fora[0].nome, "aider");
+        assert!(lista_fora[0].padrao);
+        assert_eq!(lista_fora[1].nome, "opencode");
     }
 }
