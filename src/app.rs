@@ -77,6 +77,14 @@ impl Revelar {
     pub const TUDO: Revelar = Revelar { dicas: true, gabarito: true };
 }
 
+/// Popup para escolher ou trocar o provedor de IA do painel do professor.
+pub struct SeletorIa {
+    pub provedores: Vec<config::ProvedorIa>,
+    pub sel: usize,
+    pub estado: ListState,
+    pub ativa: Option<String>,
+}
+
 pub struct App {
     pub raiz: PathBuf,
     pub assuntos: Vec<Assunto>,
@@ -96,13 +104,14 @@ pub struct App {
     pub scroll_detalhe: u16,
     pub revelar: Revelar,
     pub ajuda: bool,
+    pub seletor_ia: Option<SeletorIa>,
     pub mensagem: Option<String>,
     /// Professor e caderno ao lado, quando a TUI roda dentro do tmux.
     pub paineis: Option<Paineis>,
     /// Dentro do tmux mas sem painéis: o porquê, para quando o aluno pedir um.
     pub sem_paineis: Option<String>,
-    /// Pediu um painel fora do tmux: ao sair, a TUI reabre numa sessão com ele.
-    pub mudar_para_sessao: Option<Papel>,
+    /// Pediu um painel fora do tmux: ao sair, a TUI reabre numa sessão com ele (e IA opcional).
+    pub mudar_para_sessao: Option<(Papel, Option<String>)>,
     /// Erro no config que fica no rodapé até ser corrigido (ver `checar_config`).
     pub erro_config: Option<String>,
     assinatura: u64,
@@ -130,6 +139,7 @@ impl App {
             scroll_detalhe: 0,
             revelar: Revelar::default(),
             ajuda: false,
+            seletor_ia: None,
             mensagem: None,
             paineis,
             sem_paineis: None,
@@ -287,6 +297,45 @@ impl App {
             self.ajuda = false;
             return Ok(());
         }
+        if self.seletor_ia.is_some() {
+            let n = self.seletor_ia.as_ref().map_or(0, |s| s.provedores.len());
+            match k.code {
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('I') => self.seletor_ia = None,
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if let Some(s) = &mut self.seletor_ia {
+                        s.sel = andar(s.sel, 1, n);
+                    }
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if let Some(s) = &mut self.seletor_ia {
+                        s.sel = andar(s.sel, -1, n);
+                    }
+                }
+                KeyCode::Home | KeyCode::Char('g') => {
+                    if let Some(s) = &mut self.seletor_ia {
+                        s.sel = 0;
+                    }
+                }
+                KeyCode::End | KeyCode::Char('G') => {
+                    if let Some(s) = &mut self.seletor_ia {
+                        s.sel = n.saturating_sub(1);
+                    }
+                }
+                KeyCode::Enter => {
+                    if let Some(sel) = self.seletor_ia.as_ref().map(|s| s.sel) {
+                        self.confirmar_ia(sel);
+                    }
+                }
+                KeyCode::Char(c @ '1'..='9') => {
+                    let idx = (c as u8 - b'1') as usize;
+                    if idx < n {
+                        self.confirmar_ia(idx);
+                    }
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
         let lista = self.lista_aberta();
         match k.code {
             KeyCode::Char('q') => self.sair = true,
@@ -298,6 +347,7 @@ impl App {
             }
             KeyCode::Char('o') => self.abrir_no_editor(terminal)?,
             KeyCode::Char('i') => self.painel(Papel::Professor),
+            KeyCode::Char('I') => self.abrir_seletor_ia(),
             KeyCode::Char('c') => self.painel(Papel::Caderno),
             KeyCode::Char('p') => self.perguntar(),
             KeyCode::Char('b') => self.recolher(),
@@ -361,19 +411,51 @@ impl App {
     }
 
     /// Sem painéis: fora do tmux, sai para reabrir numa sessão com o painel pedido.
-    fn sem_paineis(&mut self, papel: Papel) {
+    fn sem_paineis(&mut self, papel: Papel, ia: Option<String>) {
         if std::env::var_os("TMUX").is_none() {
-            self.mudar_para_sessao = Some(papel);
+            self.mudar_para_sessao = Some((papel, ia));
             self.sair = true;
         } else {
             self.mensagem = self.sem_paineis.clone();
         }
     }
 
+    pub fn abrir_seletor_ia(&mut self) {
+        let provedores = config::provedores_ia();
+        if provedores.is_empty() {
+            self.mensagem = Some("nenhum provedor de IA configurado".into());
+            return;
+        }
+        let ativa = self.paineis.as_ref().and_then(|p| p.ia_ativa());
+        let sel = ativa
+            .as_deref()
+            .and_then(|a| provedores.iter().position(|p| p.nome == a))
+            .or_else(|| provedores.iter().position(|p| p.padrao))
+            .unwrap_or(0);
+        self.seletor_ia = Some(SeletorIa { provedores, sel, estado: ListState::default(), ativa });
+    }
+
+    fn confirmar_ia(&mut self, idx: usize) {
+        let Some(prov) = self.seletor_ia.as_ref().and_then(|s| s.provedores.get(idx)).cloned() else {
+            return;
+        };
+        self.seletor_ia = None;
+        self.checar_config();
+        let Some(paineis) = &self.paineis else {
+            self.sem_paineis(Papel::Professor, Some(prov.nome));
+            return;
+        };
+        self.mensagem = match paineis.abrir_ia(&prov.nome, &self.assunto().nome) {
+            Ok(Aberto::Novo(_)) => Some(format!("abrindo {}...", prov.nome)),
+            Ok(Aberto::Pronto(_)) => None,
+            Err(e) => Some(e.to_string()),
+        };
+    }
+
     fn painel(&mut self, papel: Papel) {
         self.checar_config();
         let Some(paineis) = &self.paineis else {
-            self.sem_paineis(papel);
+            self.sem_paineis(papel, None);
             return;
         };
         self.mensagem = match paineis.focar(papel, &self.assunto().nome) {
@@ -398,7 +480,7 @@ impl App {
     fn perguntar(&mut self) {
         let texto = self.contexto_para_o_professor();
         let Some(paineis) = &self.paineis else {
-            self.sem_paineis(Papel::Professor);
+            self.sem_paineis(Papel::Professor, None);
             return;
         };
         self.mensagem = match paineis.perguntar(&texto, &self.assunto().nome) {

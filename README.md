@@ -112,7 +112,8 @@ aparece na TUI na hora.
 | Tecla (na TUI) | O que faz |
 |---|---|
 | `p` | começa uma pergunta ao professor sobre o conceito, lista ou relatório em foco (com o caminho da nota) e leva você até lá para completar |
-| `i` / `c` | vai para o professor / caderno; se o painel não existe ou o programa foi encerrado, abre |
+| `i` / `c` | vai para o professor (IA padrão) / caderno; se o painel não existe ou o programa foi encerrado, abre |
+| `I` | abre o seletor de IAs configuradas para escolher qual abrir (ou trocar a IA em execução), mesmo havendo um padrão |
 | `b` | recolhe a TUI numa faixa estreita (com o número de revisões pendentes) para o professor e o caderno ocuparem a largura; `b` de novo ou `Alt+b` de qualquer painel expande |
 | `q` | sai da TUI e fecha os dois painéis |
 | `Ctrl+C` | sai na hora e mata os dois painéis com SIGKILL (mesmo travados) |

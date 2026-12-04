@@ -11,7 +11,7 @@ use crate::analise::{
     LinhaTrilha, Situacao, TipoPasso, hoje, itens_trilha, listas_do_conceito, pendencias, proximos_passos, resumo,
     revisoes_ordenadas, situacao, trilha,
 };
-use crate::app::{Aba, App, Detalhe, Revelar};
+use crate::app::{Aba, App, Detalhe, Revelar, SeletorIa};
 use crate::model::{Assunto, Exercicios, NIVEIS, sem_comentarios};
 
 const ACENTO: Color = Color::Cyan;
@@ -70,6 +70,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
 
     desenhar_rodape(f, app, rodape);
+    if let Some(seletor) = &mut app.seletor_ia {
+        desenhar_seletor_ia(f, seletor);
+    }
     if app.ajuda {
         desenhar_ajuda(f, app.paineis.is_some());
     }
@@ -1111,8 +1114,8 @@ fn desenhar_rodape(f: &mut Frame, app: &App, area: Rect) {
         };
         let paineis: &[(&str, &str)] = match (app.lista_aberta(), app.paineis.is_some()) {
             (true, _) => &[],
-            (false, true) => &[("p", "perguntar"), ("i c", "painéis"), ("b", "recolher")],
-            (false, false) => &[("i c", "professor e caderno")],
+            (false, true) => &[("p", "perguntar"), ("i/I", "IA"), ("c", "caderno"), ("b", "recolher")],
+            (false, false) => &[("i/I", "IA"), ("c", "caderno")],
         };
         let mut spans = vec![Span::raw(" ")];
         for (tecla, acao) in dicas.iter().chain(paineis) {
@@ -1124,9 +1127,62 @@ fn desenhar_rodape(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(linha), area);
 }
 
+fn desenhar_seletor_ia(f: &mut Frame, seletor: &mut SeletorIa) {
+    let area = f.area();
+    let max_nome = seletor.provedores.iter().map(|p| p.nome.chars().count()).max().unwrap_or(8).max(8);
+    let w = 68.min(area.width);
+    let h = (seletor.provedores.len() as u16 + 2).clamp(4, 18).min(area.height);
+    let caixa = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h);
+
+    let itens: Vec<ListItem> = seletor
+        .provedores
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let num = if i < 9 { format!("{} ", i + 1) } else { "  ".to_string() };
+            let ativa = seletor.ativa.as_deref() == Some(p.nome.as_str());
+            let sufixo = if p.padrao { 8 } else { 0 } + if ativa { 9 } else { 0 };
+            let fixo = 2 + 2 + 2 + max_nome + 2 + sufixo;
+            let w_cmd = (w as usize).saturating_sub(fixo);
+            let cmd = if p.comando.chars().count() > w_cmd && w_cmd >= 4 {
+                p.comando.chars().take(w_cmd - 1).chain(['…']).collect()
+            } else {
+                p.comando.clone()
+            };
+            let mut spans = vec![
+                Span::styled(num, negrito(ACENTO)),
+                Span::styled(ajustar(&p.nome, max_nome), Style::new().add_modifier(Modifier::BOLD)),
+                Span::raw("  "),
+                Span::styled(cmd, Style::new().fg(APAGADO)),
+            ];
+            if p.padrao {
+                spans.push(Span::styled("  padrão", Style::new().fg(Color::Yellow)));
+            }
+            if ativa {
+                spans.push(Span::styled("  ● ativa", negrito(Color::Green)));
+            }
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
+
+    seletor.estado.select(Some(seletor.sel));
+    let dica = if seletor.ativa.is_some() {
+        " Enter abrir/trocar · 1-9 escolher · Esc cancelar "
+    } else {
+        " Enter abrir · 1-9 escolher · Esc cancelar "
+    };
+    let b = bloco("Escolher IA").title_bottom(Line::from(Span::styled(dica, Style::new().fg(APAGADO))).centered());
+    let list = List::new(itens)
+        .block(b)
+        .highlight_style(Style::new().bg(SELECAO).add_modifier(Modifier::BOLD))
+        .highlight_symbol("▶ ");
+    f.render_widget(Clear, caixa);
+    f.render_stateful_widget(list, caixa, &mut seletor.estado);
+}
+
 fn desenhar_ajuda(f: &mut Frame, paineis: bool) {
     let area = f.area();
-    let (w, h) = (62.min(area.width), if paineis { 33 } else { 28 }.min(area.height));
+    let (w, h) = (64.min(area.width), if paineis { 34 } else { 29 }.min(area.height));
     let caixa = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h);
     let tecla = |t: &str, d: &str| {
         Line::from(vec![Span::styled(format!("  {t:<14}"), negrito(ACENTO)), Span::raw(d.to_string())])
@@ -1162,6 +1218,7 @@ fn desenhar_ajuda(f: &mut Frame, paineis: bool) {
     if paineis {
         let extra = [
             tecla("i / c", "ir ao professor / ao caderno (reabre se fechou)"),
+            tecla("I", "escolher ou trocar o provedor de IA"),
             tecla("p", "perguntar ao professor sobre o item em foco"),
             tecla("Alt+setas", "trocar de painel (no seu tmux: Ctrl-b setas)"),
             tecla("b / Alt+b", "recolher / expandir esta TUI"),
@@ -1170,7 +1227,13 @@ fn desenhar_ajuda(f: &mut Frame, paineis: bool) {
         ];
         linhas.splice(12..12, extra);
     } else {
-        linhas.insert(12, tecla("i / c / p", "abrir o professor / o caderno ao lado (tmux)"));
+        linhas.splice(
+            12..12,
+            [
+                tecla("i / c / p", "abrir o professor / o caderno ao lado (tmux)"),
+                tecla("I", "escolher qual IA abrir no painel do professor"),
+            ],
+        );
     }
     f.render_widget(Clear, caixa);
     f.render_widget(Paragraph::new(linhas).wrap(Wrap { trim: false }).block(bloco("Ajuda")), caixa);

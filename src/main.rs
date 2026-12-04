@@ -222,9 +222,13 @@ fn main() -> ExitCode {
     ratatui::restore();
     // Fecha os painéis agora (o Drop também fecharia, mas só no fim do main).
     drop(app.paineis.take());
-    // Apertou i, c ou p fora do tmux: a TUI se muda para uma sessão com o painel pedido.
-    if let (Some(papel), Ok(())) = (app.mudar_para_sessao, &resultado) {
-        return ir_para_a_sessao(&app.raiz, &app.assuntos[app.idx].nome, app.aba, &comandos, &[papel]);
+    // Apertou i, I, c ou p fora do tmux: a TUI se muda para uma sessão com o painel pedido.
+    if let (Some((papel, ia)), Ok(())) = (app.mudar_para_sessao, &resultado) {
+        let mut cmds = comandos.clone();
+        if let Some(ia) = ia {
+            cmds.ia = Some(ia);
+        }
+        return ir_para_a_sessao(&app.raiz, &app.assuntos[app.idx].nome, app.aba, &cmds, &[papel]);
     }
     match resultado {
         Ok(()) => ExitCode::SUCCESS,

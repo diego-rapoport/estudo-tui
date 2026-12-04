@@ -27,6 +27,8 @@ fn socket() -> String {
 const SESSAO: &str = "estudando";
 const MARCA: &str = "@estudando";
 const TITULO: &str = "@estudando-titulo";
+/// Nome do provedor de IA rodando no painel do professor.
+const IA_ATIVA: &str = "@estudando-ia";
 /// Quando o programa do painel começou (segundos desde 1970), para o `pane-died` saber se ele
 /// morreu ao abrir.
 const INICIO: &str = "@estudando-inicio";
@@ -69,13 +71,6 @@ impl Papel {
         }
     }
 
-    fn padrao(self) -> &'static str {
-        match self {
-            Papel::Professor => "claude",
-            Papel::Caderno => "python3",
-        }
-    }
-
     fn outro(self) -> Papel {
         match self {
             Papel::Professor => Papel::Caderno,
@@ -92,18 +87,20 @@ pub struct Comandos {
 }
 
 impl Comandos {
-    /// Linha de comando > caderno do assunto (`[cadernos]`) > config > padrão. Vazio desliga
-    /// o painel. A palavra `editor` no começo vira o editor do usuário.
-    fn de(&self, papel: Papel, assunto: &str) -> String {
-        let (cli, do_assunto) = match papel {
-            Papel::Professor => (&self.ia, None),
-            Papel::Caderno => (&self.caderno, config::chave_em("cadernos", assunto)),
-        };
-        let comando = cli
+    /// Professor: escolha explícita > `--ia` > `ia` do config > padrão. `None` desliga o painel.
+    fn professor(&self, escolha: Option<&str>) -> Option<config::ProvedorIa> {
+        config::resolver_ia(escolha.or(self.ia.as_deref()))
+    }
+
+    /// Caderno: `--caderno` > `[cadernos]` do assunto > `caderno` do config > `python3`.
+    /// Vazio desliga o painel. A palavra `editor` no começo vira o editor do usuário.
+    fn caderno(&self, assunto: &str) -> String {
+        let comando = self
+            .caderno
             .clone()
-            .or(do_assunto)
-            .or_else(|| config::chave(papel.chave()))
-            .unwrap_or_else(|| papel.padrao().into());
+            .or_else(|| config::chave_em("cadernos", assunto))
+            .or_else(|| config::chave(Papel::Caderno.chave()))
+            .unwrap_or_else(|| "python3".into());
         com_editor(comando.trim(), &config::editor())
     }
 
@@ -117,6 +114,14 @@ impl Comandos {
             }
         }
         v
+    }
+}
+
+fn titulo_professor(p: &config::ProvedorIa) -> String {
+    if p.nome == p.comando {
+        format!("professor · {}", p.nome)
+    } else {
+        format!("professor · {} ({})", p.nome, p.comando)
     }
 }
 
@@ -259,7 +264,7 @@ fn opcoes_do_servidor(tui: &str) -> Vec<String> {
         &["set", "-g", "pane-border-status", "top"],
         &["set", "-g", "pane-border-format", " #{?@estudando-titulo,#{@estudando-titulo},#{pane_title}} "],
         &["set", "-g", "pane-active-border-style", "fg=cyan"],
-        &["set", "-g", "remain-on-exit-format", " não abriu (veja o erro acima): na TUI, i ou c tenta de novo · aqui, Ctrl+C fecha "],
+        &["set", "-g", "remain-on-exit-format", " não abriu (veja o erro acima): na TUI, i, I ou c tenta de novo · aqui, Ctrl+C fecha "],
         &["bind", "-n", "M-Left", "select-pane", "-L"],
         &["bind", "-n", "M-Right", "select-pane", "-R"],
         &["bind", "-n", "M-Up", "select-pane", "-U"],
@@ -359,23 +364,51 @@ impl Paineis {
         })
     }
 
-    /// Garante o painel aberto e vivo, sem tirar o foco da TUI.
-    pub fn garantir(&self, papel: Papel, assunto: &str) -> io::Result<Aberto> {
+    /// Nome da IA que está rodando agora no painel do professor (se estiver aberto e vivo).
+    pub fn ia_ativa(&self) -> Option<String> {
+        let lista = self
+            .tmux
+            .rodar([
+                "list-panes",
+                "-t",
+                &self.tui,
+                "-F",
+                &format!("#{{{MARCA}}}\t#{{pane_dead}}\t#{{{IA_ATIVA}}}"),
+            ])
+            .ok()?;
+        lista.lines().find_map(|l| {
+            let mut campos = l.split('\t');
+            let (marca, morto, ia) = (campos.next()?, campos.next()?, campos.next()?);
+            (marca == Papel::Professor.nome() && morto != "1" && !ia.is_empty()).then(|| ia.to_string())
+        })
+    }
+
+    fn hook_ao_morrer(&self) -> String {
+        format!(
+            "if -F '#{{e|<:#{{e|-:#{{pane_dead_time}},#{{{INICIO}}}}},{FALHA_AO_ABRIR}}}' '' \"if -F '#{{pane_active}}' '{}' kill-pane\"",
+            fechar_painel(&self.tui)
+        )
+    }
+
+    /// Abre (ou substitui, quando `substituir = true`) o painel do papel pedido, sem mudar o foco.
+    fn abrir_painel(
+        &self,
+        papel: Papel,
+        assunto: &str,
+        comando: String,
+        titulo: String,
+        ia_nome: Option<&str>,
+        substituir: bool,
+    ) -> io::Result<Aberto> {
         let existente = self.achar(papel);
-        if let Some((id, true)) = existente {
+        if !substituir
+            && let Some((id, true)) = existente
+        {
             return Ok(Aberto::Pronto(id));
-        }
-        let comando = self.comandos.de(papel, assunto);
-        if comando.is_empty() {
-            return Err(io::Error::other(format!(
-                "o painel {} está desligado (`{}` vazio no config ou na linha de comando)",
-                papel.nome(),
-                papel.chave()
-            )));
         }
         let raiz = self.raiz.to_string_lossy();
         // O respawn-pane não reaproveita o -c e o -e da criação; o comando vai de novo porque o
-        // assunto pode ter mudado desde então (e com ele o caderno e a pasta).
+        // assunto ou o provedor pode ter mudado desde então.
         let ambiente = [
             "-c".into(),
             pasta_do_painel(&self.raiz, papel, assunto).to_string_lossy().to_string(),
@@ -384,13 +417,27 @@ impl Paineis {
             "-e".into(),
             format!("ESTUDANDO_ASSUNTO={assunto}"),
         ];
-        let titulo = format!("{} · {comando}", papel.nome());
-        if let Some((id, _)) = existente {
-            let mut args: Vec<String> = vec!["respawn-pane".into(), "-t".into(), id.clone()];
+        let inicio = agora();
+        let ao_morrer = self.hook_ao_morrer();
+        if let Some((id, vivo)) = existente {
+            let mut args: Vec<String> = Vec::new();
+            if vivo {
+                // Desarma o `pane-died` antes do `-k`, para o processo antigo não fechar o painel.
+                args.extend(["set-hook".into(), "-p".into(), "-u".into(), "-t".into(), id.clone(), "pane-died".into(), ";".into()]);
+                args.extend(["respawn-pane".into(), "-k".into(), "-t".into(), id.clone()]);
+            } else {
+                args.extend(["respawn-pane".into(), "-t".into(), id.clone()]);
+            }
             args.extend(ambiente);
             args.push(comando);
-            for opcao in [[INICIO, &agora()], [TITULO, &titulo]] {
+            for opcao in [[INICIO, inicio.as_str()], [TITULO, titulo.as_str()]] {
                 args.extend([";".into(), "set".into(), "-p".into(), "-t".into(), id.clone(), opcao[0].into(), opcao[1].into()]);
+            }
+            if let Some(nome) = ia_nome {
+                args.extend([";".into(), "set".into(), "-p".into(), "-t".into(), id.clone(), IA_ATIVA.into(), nome.into()]);
+            }
+            if vivo {
+                args.extend([";".into(), "set-hook".into(), "-p".into(), "-t".into(), id.clone(), "pane-died".into(), ao_morrer]);
             }
             self.tmux.rodar(&args)?;
             return Ok(Aberto::Novo(id));
@@ -412,17 +459,15 @@ impl Paineis {
         args.push(comando);
         // Na mesma fila de comandos, antes que um programa que termina na hora feche o
         // painel: sem -d o painel novo vira o "atual" para os set-option seguintes.
-        let inicio = agora();
         for opcao in [["remain-on-exit", "on"], [MARCA, papel.nome()], [TITULO, &titulo], [INICIO, &inicio]] {
             args.extend([";".into(), "set".into(), "-p".into(), opcao[0].into(), opcao[1].into()]);
+        }
+        if let Some(nome) = ia_nome {
+            args.extend([";".into(), "set".into(), "-p".into(), IA_ATIVA.into(), nome.into()]);
         }
         // Quando o programa termina, o painel fecha e os outros ocupam o espaço: o vizinho da
         // direita fica com a coluna toda, ou a TUI com a janela toda (ver `fechar_painel`).
         // Só fica aberto, mostrando o erro, se o programa morreu ao abrir (comando errado).
-        let ao_morrer = format!(
-            "if -F '#{{e|<:#{{e|-:#{{pane_dead_time}},#{{{INICIO}}}}},{FALHA_AO_ABRIR}}}' '' \"if -F '#{{pane_active}}' '{}' kill-pane\"",
-            fechar_painel(&self.tui)
-        );
         args.extend([";".into(), "set-hook".into(), "-p".into(), "pane-died".into(), ao_morrer]);
         args.extend([";".into(), "select-pane".into(), "-t".into(), self.tui.clone()]);
         let id = self.tmux.rodar(&args)?;
@@ -431,6 +476,53 @@ impl Paineis {
         let hook = format!("pane-exited[{}]", papel as u8);
         self.tmux.rodar(["set-hook", "-p", "-t", &self.tui, &hook, &format!("kill-pane -t {id}")])?;
         Ok(Aberto::Novo(id))
+    }
+
+    /// Garante o painel aberto e vivo, sem tirar o foco da TUI.
+    pub fn garantir(&self, papel: Papel, assunto: &str) -> io::Result<Aberto> {
+        if let Some((id, true)) = self.achar(papel) {
+            return Ok(Aberto::Pronto(id));
+        }
+        match papel {
+            Papel::Professor => {
+                let Some(prov) = self.comandos.professor(None) else {
+                    return Err(io::Error::other(
+                        "o painel professor está desligado (`ia` vazio no config ou na linha de comando; aperte I para escolher)",
+                    ));
+                };
+                let titulo = titulo_professor(&prov);
+                self.abrir_painel(Papel::Professor, assunto, prov.comando, titulo, Some(&prov.nome), false)
+            }
+            Papel::Caderno => {
+                let comando = self.comandos.caderno(assunto);
+                if comando.is_empty() {
+                    return Err(io::Error::other(
+                        "o painel caderno está desligado (`caderno` vazio no config ou na linha de comando)",
+                    ));
+                }
+                let titulo = format!("caderno · {comando}");
+                self.abrir_painel(Papel::Caderno, assunto, comando, titulo, None, false)
+            }
+        }
+    }
+
+    /// Abre o painel do professor com o provedor escolhido (ou troca para ele se outra IA estiver
+    /// rodando) e leva o foco para lá. Se a mesma IA já estiver viva, apenas foca.
+    pub fn abrir_ia(&self, escolha: &str, assunto: &str) -> io::Result<Aberto> {
+        let Some(prov) = self.comandos.professor(Some(escolha)) else {
+            return Err(io::Error::other("provedor de IA vazio"));
+        };
+        if let Some((id, true)) = self.achar(Papel::Professor)
+            && self.ia_ativa().as_deref() == Some(prov.nome.as_str())
+        {
+            self.tmux.rodar(["select-pane", "-t", &id])?;
+            return Ok(Aberto::Pronto(id));
+        }
+        let titulo = titulo_professor(&prov);
+        let aberto = self.abrir_painel(Papel::Professor, assunto, prov.comando, titulo, Some(&prov.nome), true)?;
+        let (Aberto::Pronto(id) | Aberto::Novo(id)) = &aberto;
+        self.tmux.rodar(["select-pane", "-t", id])?;
+        Ok(aberto)
     }
 
     /// Leva o foco para o painel, abrindo-o se preciso.
