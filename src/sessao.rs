@@ -211,7 +211,13 @@ impl Tamanhos {
 /// Fora do tmux: cria (ou reaproveita) a sessão `estudando` no servidor próprio, com a TUI
 /// rodando `tui` (que, dentro dela, abre os painéis de `abrir`) e se conecta a ela. Só volta
 /// se der errado; no caminho feliz o processo vira o `tmux attach`.
-pub fn abrir_sessao(tui: Vec<OsString>, raiz: &Path, comandos: &Comandos, abrir: &[Papel]) -> io::Error {
+pub fn abrir_sessao(
+    tui: Vec<OsString>,
+    raiz: &Path,
+    comandos: &Comandos,
+    abrir: &[Papel],
+    escolher_ia: bool,
+) -> io::Error {
     if !tem_tmux() {
         return io::Error::other("a sessão precisa do tmux; instale-o (pacote `tmux`) e rode de novo");
     }
@@ -236,6 +242,9 @@ pub fn abrir_sessao(tui: Vec<OsString>, raiz: &Path, comandos: &Comandos, abrir:
     nova.extend(comandos.como_argumentos());
     for papel in abrir {
         nova.extend(["--painel".into(), papel.nome().into()]);
+    }
+    if escolher_ia {
+        nova.push("--escolher-ia".into());
     }
     let id_tui = match t.rodar(&nova) {
         Ok(id) => id,

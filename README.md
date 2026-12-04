@@ -93,14 +93,17 @@ editor, ou no chat com o professor.
 ## Sessão: professor e caderno ao lado
 
 ```sh
-estudando --sessao calculo                      # TUI + professor (claude) + caderno (python3)
-estudando -s --ia gemini --caderno qalc         # outros programas só nesta vez
+estudando --sessao calculo                      # TUI + professor (padrão) + caderno (python3)
+estudando -s --ia antigravity                   # usa um provedor de [ias] ou apelido conhecido
+estudando -s --ia opencode --caderno qalc       # outros programas só nesta vez
+estudando -s --escolher-ia                      # abre o seletor de IAs configuradas na hora (ou --ia ?)
+estudando --ias                                 # lista os provedores configurados e qual é o padrão
 estudando -s --caderno "nvim rascunho.md"       # caderno de texto em vez de REPL
 estudando -s --ia ""                            # sem professor (só TUI e caderno)
-estudando --painel caderno                      # só o caderno; o professor abre com i
+estudando --painel caderno                      # só o caderno; o professor abre com i ou I
 ```
 
-Não precisa decidir antes: no `estudando` normal, apertar `i`, `c` ou `p` leva a TUI para
+Não precisa decidir antes: no `estudando` normal, apertar `i`, `I`, `c` ou `p` leva a TUI para
 uma sessão no mesmo assunto e aba, já com o painel pedido.
 
 Abre tudo no tmux, visível ao mesmo tempo: a TUI à esquerda e, à direita, o **professor**
@@ -136,16 +139,29 @@ Os comandos e os tamanhos ficam no config (`""` desliga o painel):
 
 ```toml
 pasta = "~/Documentos/Aprendizado"
-ia = "claude"          # ou "gemini", "codex"...
+ia = "claude"          # provedor padrão (nome em [ias], apelido ou comando direto; "" desliga)
 caderno = "python3"    # ou "node", "qalc", "editor rascunho.md"...
 largura_tui = 55       # % da largura para a TUI
 altura_ia = 60         # proporção professor/caderno na coluna da direita
 altura_caderno = 40
 
+[ias]                  # múltiplos provedores de IA (use I na TUI ou --ia <nome> na CLI)
+claude = "claude"
+gemini = "gemini"
+codex = "codex"
+opencode = "opencode"
+antigravity = "agy"
+
 [cadernos]             # um caderno por assunto (nome da pasta); vale mais que `caderno`
 calculo = "node"
 programacao-c = "editor"
 ```
+
+Se `[ias]` não estiver no config, os 5 provedores acima (`claude`, `gemini`, `codex`,
+`opencode` e `antigravity` → `agy`) já vêm disponíveis no seletor `I` e em `--ia <nome>`.
+Você pode adicionar quantos provedores ou perfis quiser em `[ias]` (inclusive com flags,
+como `antigravity-pro = "agy --model gemini-2.5-pro"`), deixar um como padrão em `ia = "..."`
+e escolher outro na hora de abrir com `I` na TUI ou `--ia <nome>` / `--escolher-ia` na CLI.
 
 O caderno é escolhido nesta ordem: `--caderno`, depois `[cadernos]` do assunto, depois
 `caderno`, e por fim `python3`. Assim, `estudando -s calculo` abre o node e
