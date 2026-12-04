@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# Instala a TUI `estudando` e liga a skill professor ao Claude Code.
+# Instala a TUI `estudando` e liga a skill professor ao Claude Code e a ~/.agents/skills
+# (usado por Antigravity, OpenCode, Codex, Gemini CLI...).
 #
 #   ./instalar.sh                 # instala tudo e pergunta onde guardar os estudos
 #   ./instalar.sh --sem-skill     # só a TUI
 #
-# Variáveis: JOBS (paralelismo do cargo, padrão 4), CLAUDE_SKILLS_DIR (padrão ~/.claude/skills).
+# Variáveis:
+#   JOBS              paralelismo do cargo (padrão 4)
+#   CLAUDE_SKILLS_DIR pasta de skills do Claude Code (padrão ~/.claude/skills)
+#   AGENTS_SKILLS_DIR pasta de skills compartilhada (padrão ~/.agents/skills)
 set -euo pipefail
 
 raiz="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 com_skill=1
 [[ "${1:-}" == "--sem-skill" ]] && com_skill=0
 
-echo "==> Compilando e instalando a TUI (cargo install)"
-cargo install --path "$raiz" --locked -j "${JOBS:-4}"
-bin="${CARGO_HOME:-$HOME/.cargo}/bin/estudando"
-
-if (( com_skill )); then
-    destino="${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}/professor"
-    origem="$raiz/skill/professor"
+ligar_skill() {
+    local origem="$1"
+    local destino="$2"
     echo "==> Ligando a skill: $destino -> $origem"
     mkdir -p "$(dirname "$destino")"
     if [[ -L "$destino" ]]; then
@@ -28,6 +28,16 @@ if (( com_skill )); then
     else
         ln -s "$origem" "$destino"
     fi
+}
+
+echo "==> Compilando e instalando a TUI (cargo install)"
+cargo install --path "$raiz" --locked -j "${JOBS:-4}"
+bin="${CARGO_HOME:-$HOME/.cargo}/bin/estudando"
+
+if (( com_skill )); then
+    origem="$raiz/skill/professor"
+    ligar_skill "$origem" "${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}/professor"
+    ligar_skill "$origem" "${AGENTS_SKILLS_DIR:-$HOME/.agents/skills}/professor"
 fi
 
 echo "==> Pasta de estudos"

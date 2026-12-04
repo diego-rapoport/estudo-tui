@@ -24,8 +24,9 @@ Requer Rust (cargo) e, para a skill, Python 3 e o Claude Code. A sessão com pai
 O script:
 
 1. roda `cargo install --path . --locked` (binário em `~/.cargo/bin/estudando`);
-2. cria o link `~/.claude/skills/professor -> <repo>/skill/professor`, para que editar a
-   skill no repositório já valha no Claude Code;
+2. cria os links `~/.claude/skills/professor` e `~/.agents/skills/professor` apontando para
+   `<repo>/skill/professor`, para que editar a skill no repositório já valha no Claude Code,
+   Antigravity (`agy`), OpenCode, Codex e Gemini CLI;
 3. pergunta onde guardar os estudos, se isso ainda não estiver configurado.
 
 Depois de mudar o código, rode `./instalar.sh` de novo.
